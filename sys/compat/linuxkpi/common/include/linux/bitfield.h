@@ -174,4 +174,7 @@ _uX_replace_bits(8)
 	(__builtin_constant_p(_mask) ? __FIELD_GET(_mask, _value,	\
 	    "FIELD_GET: ") : __field_get(_mask, _value))
 
+#define	FIELD_MAX(_mask)	                                        \
+        ((typeof(_mask))((_mask) >> __bf_shf(_mask)))
+
 #endif	/* _LINUXKPI_LINUX_BITFIELD_H */
