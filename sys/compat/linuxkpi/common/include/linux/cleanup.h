@@ -167,4 +167,10 @@ _l:									\
 #define	scoped_guard(_name, ...)					\
     _scoped_guard(_name, __UNIQUE_ID(label), ##__VA_ARGS__)
 
+#define no_free_ptr(_p)	({		\
+    __typeof(_p) *p = (_p);		\
+    (_p) = NULL;			\
+    p;					\
+})
+	
 #endif	/* _LINUXKPI_LINUX_CLEANUP_H */
