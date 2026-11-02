@@ -1,0 +1,103 @@
+.\"
+.\" Copyright (c) 2026 Abdelkader Boudih <seuros@FreeBSD.org>
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.Dd October 24, 2026
+.Dt MEI 4 amd64
+.Os
+.Sh NAME
+.Nm mei
+.Nd Intel Management Engine Interface host driver
+.Sh SYNOPSIS
+.Cd device pci
+.Cd device mei
+.Sh DESCRIPTION
+The
+.Nm
+driver attaches to the Intel Management Engine Interface
+.Pq MEI ,
+also known as the Host Embedded Controller Interface
+.Pq HECI ,
+and brings up the circular-buffer messaging ring in BAR0.
+It completes the host bus message handshake with the Management Engine
+firmware, enumerates the clients that firmware exposes, and reads the
+firmware version from the management interface client.
+.Pp
+The driver keeps exactly one transaction in flight.
+It provides no character device and no client bus, so it is not a
+transport for userland management applications; everything it learns is
+reported through
+.Xr sysctl 8 .
+.Pp
+.Nm
+takes precedence over
+.Xr hfsts 4 ,
+which decodes the firmware status registers from PCI configuration space
+without touching the ring.
+On device generations
+.Nm
+does not support,
+.Xr hfsts 4
+attaches as before.
+.Sh SYSCTL VARIABLES
+All variables are read-only.
+.Bl -tag -width indent
+.It Va dev.mei.%d.fw_version
+Version of the running Management Engine firmware, read from the management
+interface client.
+Empty when the firmware does not offer that client or refuses the
+connection.
+.It Va dev.mei.%d.hbm_version
+Host bus message protocol version negotiated with the firmware.
+.It Va dev.mei.%d.hbuf_depth
+Depth of the host circular buffer, in 32-bit slots.
+.It Va dev.mei.%d.client_count
+Number of firmware clients enumerated.
+.It Va dev.mei.%d.h_csr
+Host control and status register, read live.
+.It Va dev.mei.%d.me_csr
+Management Engine control and status register, read live.
+.It Va dev.mei.%d.clients.%d.uuid
+Protocol UUID identifying the client.
+.It Va dev.mei.%d.clients.%d.me_addr
+Address of the client within the firmware.
+.It Va dev.mei.%d.clients.%d.protocol_version
+Version of the client's own protocol.
+.It Va dev.mei.%d.clients.%d.max_connections
+Number of concurrent connections the client accepts.
+.It Va dev.mei.%d.clients.%d.fixed_address
+Non-zero when the client's address is fixed rather than assigned
+dynamically.
+.It Va dev.mei.%d.clients.%d.max_msg_length
+Largest message the client accepts, in bytes.
+.El
+.Sh HARDWARE
+The
+.Nm
+driver supports the Management Engine Interface found on the following
+chipsets:
+.Pp
+.Bl -bullet -compact
+.It
+Intel 6 Series and C200 Series
+.It
+Intel 7 Series
+.El
+.Sh SEE ALSO
+.Xr hfsts 4 ,
+.Xr pci 4 ,
+.Xr sysctl 8
+.Sh HISTORY
+The
+.Nm
+driver first appeared in
+.Fx 16.0 .
+.Sh AUTHORS
+.An Abdelkader Boudih Aq Mt seuros@FreeBSD.org
+.Sh CAVEATS
+The firmware discards all host state across a suspend and resume cycle.
+The driver re-runs the handshake and re-enumerates on resume; client
+indices in the
+.Va dev.mei.%d.clients
+tree are not stable across that boundary.

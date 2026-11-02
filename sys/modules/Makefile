@@ -258,6 +258,7 @@ SUBDIR=	\
 	${_mana} \
 	md \
 	mdio \
+	${_mei} \
 	mgb \
 	mem \
 	mfi \

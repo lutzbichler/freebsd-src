@@ -353,6 +353,7 @@ MAN=	aac.4 \
 	md.4 \
 	mdio.4 \
 	me.4 \
+	mei.4 \
 	mem.4 \
 	mfi.4 \
 	mgb.4 \
