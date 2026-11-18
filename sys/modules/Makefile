@@ -229,6 +229,7 @@ SUBDIR=	\
 	linuxkpi_video \
 	linuxkpi_wlan \
 	${_lio} \
+	${_lnlgpio} \
 	lpt \
 	${_mac_biba} \
 	${_mac_bsdextended} \
@@ -851,6 +852,7 @@ _ixv=		ixv
 .if ${MK_SOURCELESS_UCODE} != "no"
 _lio=		lio
 .endif
+_lnlgpio=	lnlgpio
 _mana=		mana
 _nctgpio=	nctgpio
 _ncthwm=	ncthwm
