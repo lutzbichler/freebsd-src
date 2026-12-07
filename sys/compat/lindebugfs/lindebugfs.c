@@ -153,6 +153,8 @@ debugfs_fill(PFS_FILL_ARGS)
 	d = pn->pn_data;
 	vn.v_data = d->dm_data;
 
+	lf.f_vnode = &vn;
+
 	rc = d->dm_fops->open(&vn, &lf);
 	if (rc < 0) {
 #ifdef INVARIANTS
