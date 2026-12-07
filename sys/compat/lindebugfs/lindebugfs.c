@@ -281,7 +281,7 @@ debugfs_fill(PFS_FILL_ARGS)
 
 	lf.f_vnode = &vn;
 
-	rc = d->dm_fops->open(&vn, &lf);
+	rc = d->dm_fops->open != NULL ? d->dm_fops->open(&vn, &lf) : 0;
 	if (rc < 0) {
 #ifdef INVARIANTS
 		printf("%s:%d open failed with %zd\n", __func__, __LINE__, rc);
