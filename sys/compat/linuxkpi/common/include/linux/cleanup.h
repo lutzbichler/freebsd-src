@@ -54,6 +54,36 @@
 #define	DEFINE_GUARD(_name, _type, _lock, _unlock)			\
     LINUXKPI_DEFINE_CLASS(_name, _type, _unlock, ({ _lock; _T; }), _type _T)
 
+#define	DEFINE_GUARD_COND(_n, _suffix, _lock, _cond)			\
+									\
+    typedef LKPI_CLASS_NAME(_n, _t)					\
+       LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t);			\
+									\
+    static inline void							\
+    LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _destructor)(		\
+       LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
+    {									\
+       LKPI_CLASS_NAME(_n, _destructor)(t);				\
+    }									\
+									\
+    static inline void *						\
+    LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _ptr)(			\
+       LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
+    {									\
+       return (*t);							\
+    }									\
+									\
+    static inline LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t)		\
+    LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _constructor)(			\
+       LKPI_CLASS_NAME(_n, _t) _T)					\
+    {									\
+       int _RET = _lock;						\
+									\
+       if (!(_cond))							\
+           _T = NULL;							\
+       return (_T);							\
+    }
+
 /* We need to keep these calls unique. */
 #define	guard(_name)							\
     CLASS(_name, __UNIQUE_ID(guard))
