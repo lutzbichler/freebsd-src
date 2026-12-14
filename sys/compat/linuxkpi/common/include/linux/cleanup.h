@@ -61,32 +61,43 @@
 									\
     static inline void							\
     LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _destructor)(		\
-       LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
+        LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
     {									\
-       LKPI_CLASS_NAME(_n, _destructor)(t);				\
+        LKPI_CLASS_NAME(_n, _destructor)(t);				\
     }									\
 									\
     static inline void *						\
     LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _ptr)(			\
-       LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
+        LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
     {									\
-       return (*t);							\
+        return (*t);							\
     }									\
 									\
     static inline LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t)		\
-    LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _constructor)(			\
-       LKPI_CLASS_NAME(_n, _t) _T)					\
+    LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _constructor)(		\
+        LKPI_CLASS_NAME(_n, _t) _T)					\
     {									\
-       int _RET = _lock;						\
+        int _RET = _lock;						\
 									\
-       if (!(_cond))							\
+        if (!(_cond))							\
            _T = NULL;							\
-       return (_T);							\
+        return (_T);							\
     }
 
 /* We need to keep these calls unique. */
 #define	guard(_name)							\
     CLASS(_name, __UNIQUE_ID(guard))
+
+#define	ACQUIRE(_name, _var)						\
+    LKPI_CLASS_NAME(_name, _t) _var					\
+        __cleanup(LKPI_CLASS_NAME(_name, _destructor)) =     		\
+                  LKPI_CLASS_NAME(_name, _constructor)
+
+#define ACQUIRE_ERR(_name, _var)					\
+    ({									\
+        void *__ptr = (void *)(*_var);					\
+        IS_ERR(__ptr) ? PTR_ERR(__ptr) : 0;				\
+    })
 
 #define	DEFINE_FREE(_name, _type, _f)					\
     static inline void							\
