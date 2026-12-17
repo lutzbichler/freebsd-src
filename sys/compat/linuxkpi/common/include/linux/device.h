@@ -198,6 +198,8 @@ show_class_attr_string(struct class *class,
 
 #define	dev_printk(lvl, dev, fmt, ...)					\
     device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
+#define	dev_printk_index_emit(lvl, fmt, ...) \
+	printf(fmt, ##__VA_ARGS__)
 
 #define	dev_emerg(dev, fmt, ...)	device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
 #define	dev_alert(dev, fmt, ...)	device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
