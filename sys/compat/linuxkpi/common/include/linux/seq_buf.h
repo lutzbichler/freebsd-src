@@ -73,6 +73,12 @@ seq_buf_buffer_left(struct seq_buf *s)
 	return (s->size - s->len);
 }
 
+static inline unsigned int
+seq_buf_used(struct seq_buf *s)
+{
+	return (min(s->len, s->size));
+}
+
 #define	seq_buf_init(s, buf, size) linuxkpi_seq_buf_init((s), (buf), (size))
 void linuxkpi_seq_buf_init(struct seq_buf *s, char *buf, unsigned int size);
 
