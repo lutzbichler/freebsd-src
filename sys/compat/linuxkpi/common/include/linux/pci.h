@@ -84,6 +84,10 @@ struct pci_device_id {
 	uintptr_t	driver_data;
 };
 
+#define pci_WARN(_device, _condition, _format, _args...) \
+	WARN(_condition, "%s %s: " _format, \
+		dev_driver_string(&_device->dev), dev_name(&_device->dev), #_args)
+
 #define	MODULE_DEVICE_TABLE_BUS_pci(_bus, _table)			\
 MODULE_PNP_INFO("U32:vendor;U32:device;V32:subvendor;V32:subdevice",	\
     _bus, lkpi_ ## _table, _table, nitems(_table) - 1)
