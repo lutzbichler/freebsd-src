@@ -81,6 +81,7 @@ static struct pfs_node *debugfs_root;
 
 struct dentry_meta {
 	struct dentry dm_dnode;
+	struct vnode dm_vnode;
 	const struct file_operations *dm_fops;
 	void *dm_data;
 	umode_t dm_mode;
@@ -139,7 +140,7 @@ debugfs_dev_open(struct cdev *dev, int oflags, int devtype, struct thread *td)
 
 	dfo = malloc(sizeof(*dfo), M_DFSINT, M_WAITOK | M_ZERO);
 	dfo->dfo_dm = dm;
-	dfo->dfo_vn.v_data = dm->dm_data;
+	dfo->dfo_vn.v_data = dm->dm_vnode.v_data;
 	dfo->dfo_lf.f_vnode = &dfo->dfo_vn;
 
 	error = -dm->dm_fops->open(&dfo->dfo_vn, &dfo->dfo_lf);
@@ -246,7 +247,7 @@ debugfs_destroy(PFS_DESTROY_ARGS)
 	dm = pn->pn_data;
 	if (dm != NULL) {
 		if (dm->dm_type == DM_SYMLINK)
-			free(dm->dm_data, M_DFSINT);
+			free(dm->dm_vnode.v_data, M_DFSINT);
 		if (dm->dm_cdev != NULL) {
 			destroy_dev(dm->dm_cdev);
 			free(dm->dm_target, M_DFSINT);
@@ -277,7 +278,7 @@ debugfs_fill(PFS_FILL_ARGS)
 		return (rc);
 
 	d = pn->pn_data;
-	vn.v_data = d->dm_data;
+	vn.v_data = d->dm_vnode.v_data;
 
 	lf.f_vnode = &vn;
 
@@ -384,11 +385,17 @@ debugfs_create_file(const char *name, umode_t mode,
 	dm = malloc(sizeof(*dm), M_DFSINT, M_NOWAIT | M_ZERO);
 	if (dm == NULL)
 		return (NULL);
+
 	dnode = &dm->dm_dnode;
+	dnode->d_parent = parent;
+	dnode->d_inode = &dm->dm_vnode;
+
 	dm->dm_fops = fops;
 	dm->dm_data = data;
+	dm->dm_vnode.v_data = data;
 	dm->dm_mode = mode;
 	dm->dm_type = DM_FILE;
+
 	if (parent != NULL)
 		pnode = parent->d_pfs_node;
 	else
@@ -478,9 +485,14 @@ debugfs_create_dir(const char *name, struct dentry *parent)
 	dm = malloc(sizeof(*dm), M_DFSINT, M_NOWAIT | M_ZERO);
 	if (dm == NULL)
 		return (NULL);
+
 	dnode = &dm->dm_dnode;
+	dnode->d_parent = parent;
+	dnode->d_inode = &dm->dm_vnode;
+
 	dm->dm_mode = 0700;
 	dm->dm_type = DM_DIR;
+
 	if (parent != NULL)
 		pnode = parent->d_pfs_node;
 	else
@@ -511,10 +523,15 @@ debugfs_create_symlink(const char *name, struct dentry *parent,
 	dm = malloc(sizeof(*dm), M_DFSINT, M_NOWAIT | M_ZERO);
 	if (dm == NULL)
 		goto fail1;
+
 	dnode = &dm->dm_dnode;
+	dnode->d_parent = parent;
+	dnode->d_inode = &dm->dm_vnode;
+
 	dm->dm_mode = 0700;
 	dm->dm_type = DM_SYMLINK;
 	dm->dm_data = data;
+
 	if (parent != NULL)
 		pnode = parent->d_pfs_node;
 	else
