@@ -8,17 +8,18 @@
  * mei(4) - Intel Management Engine Interface (MEI/HECI) host interface.
  *
  * Brings up the BAR0 circular buffer, completes the host bus message
- * handshake and enumerates the clients the firmware exposes.  One
- * transaction is outstanding at a time; there is no character device and no
- * client bus.
+ * handshake, enumerates firmware clients, and demultiplexes concurrent
+ * in-kernel client sessions.
  */
 
 #include <sys/param.h>
 #include <sys/bus.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
+#include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/mutex.h>
+#include <sys/queue.h>
 #include <sys/rman.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
@@ -30,14 +31,32 @@
 #include <dev/pci/pcireg.h>
 #include <dev/ichwd/ichwd.h>
 
+#include <dev/intel/mei.h>
 #include <dev/intel/meireg.h>
 #include <dev/intel/meivar.h>
 
-#define	MEI_HBM_TIMEOUT		2	/* seconds to wait for a response */
+#define MEI_HBM_TIMEOUT 2 /* seconds to wait for HBM responses */
+
+static MALLOC_DEFINE(M_MEI, "mei", "Intel MEI driver");
+
+struct mei_notifier {
+	mei_notify_cb_t mn_attach;
+	mei_notify_cb_t mn_detach;
+	void *mn_arg;
+	TAILQ_ENTRY(mei_notifier) mn_link;
+};
+
+static TAILQ_HEAD(, mei_notifier) mei_notifiers = TAILQ_HEAD_INITIALIZER(
+    mei_notifiers);
+static TAILQ_HEAD(, mei_softc) mei_devices_list = TAILQ_HEAD_INITIALIZER(
+    mei_devices_list);
+static struct sx mei_notify_lock;
+SX_SYSINIT(mei_notify_lock, &mei_notify_lock, "mei_notify");
 
 static const struct mei_device mei_devices[] = {
 	{ 0x1c3a, "Intel 6 Series/C200 MEI", 2 },
 	{ 0x1e3a, "Intel 7 Series MEI", 2 },
+	{ 0xa870, "Intel Lunar Lake-M MEI", 2 },
 };
 
 static const struct mei_device *
@@ -102,8 +121,8 @@ mei_hbuf_empty_slots(struct mei_softc *sc)
 }
 
 static int
-mei_write_msg(struct mei_softc *sc, uint8_t me_addr, uint8_t host_addr,
-    const void *data, size_t len)
+mei_write_msg_frag(struct mei_softc *sc, uint8_t me_addr, uint8_t host_addr,
+    const void *data, size_t len, bool complete)
 {
 	const uint8_t *p = data;
 	uint32_t slot;
@@ -117,7 +136,8 @@ mei_write_msg(struct mei_softc *sc, uint8_t me_addr, uint8_t host_addr,
 	if (need > mei_hbuf_empty_slots(sc))
 		return (EBUSY);
 
-	mei_write(sc, MEI_H_CB_WW, MEI_HDR(me_addr, host_addr, len));
+	mei_write(sc, MEI_H_CB_WW,
+		MEI_HDR_FRAG(me_addr, host_addr, len, complete));
 	for (i = 0; i + MEI_SLOT_SIZE <= len; i += MEI_SLOT_SIZE) {
 		memcpy(&slot, &p[i], MEI_SLOT_SIZE);
 		mei_write(sc, MEI_H_CB_WW, slot);
@@ -131,6 +151,31 @@ mei_write_msg(struct mei_softc *sc, uint8_t me_addr, uint8_t host_addr,
 
 	mei_hcsr_set(sc, mei_hcsr_read(sc) | MEI_H_CSR_IG);
 	return (0);
+}
+
+static int
+mei_write_msg(struct mei_softc *sc, uint8_t me_addr, uint8_t host_addr,
+	const void *data, size_t len)
+{
+	return (mei_write_msg_frag(sc, me_addr, host_addr, data, len, true));
+}
+
+static struct mei_session *
+mei_find_session_locked(struct mei_softc *sc, uint8_t me_addr,
+	uint8_t host_addr)
+{
+	struct mei_session *ms;
+
+	mtx_assert(&sc->sc_mtx, MA_OWNED);
+
+	if (me_addr == MEI_HBM_ADDR && host_addr == MEI_HBM_ADDR)
+		return (&sc->sc_hbm_sess);
+
+	TAILQ_FOREACH(ms, &sc->sc_sessions, ms_link) {
+		if (ms->ms_me_addr == me_addr && ms->ms_host_addr == host_addr)
+			return (ms);
+	}
+	return (NULL);
 }
 
 static int
@@ -152,79 +197,119 @@ static void
 mei_intr(void *arg)
 {
 	struct mei_softc *sc = arg;
+	struct mei_session *ms;
 	uint32_t mecsr, hdr, slot;
 	size_t i, len;
 	u_int depth, slots;
-	uint8_t filled;
+	uint8_t filled, me_addr, host_addr;
+	bool complete, drained = false;
 
-	mecsr = mei_read(sc, MEI_ME_CSR_HA);
-	depth = (mecsr & MEI_ME_CSR_CBD) >> MEI_ME_CSR_CBD_SHIFT;
-	filled = (uint8_t)(((mecsr & MEI_ME_CSR_CBWP) >>
-	    MEI_ME_CSR_CBWP_SHIFT) -
-	    ((mecsr & MEI_ME_CSR_CBRP) >> MEI_ME_CSR_CBRP_SHIFT));
-	if (filled == 0 || filled > depth)
-		return;
+	for (;;) {
+		mecsr = mei_read(sc, MEI_ME_CSR_HA);
+		depth = (mecsr & MEI_ME_CSR_CBD) >> MEI_ME_CSR_CBD_SHIFT;
+		filled = (uint8_t)(((mecsr & MEI_ME_CSR_CBWP) >>
+		    MEI_ME_CSR_CBWP_SHIFT) -
+		    ((mecsr & MEI_ME_CSR_CBRP) >> MEI_ME_CSR_CBRP_SHIFT));
+		if (filled == 0 || filled > depth)
+			break;
 
-	hdr = mei_read(sc, MEI_ME_CB_RW);
-	len = MEI_HDR_LENGTH(hdr);
-	slots = MEI_SLOTS(len);
+		hdr = mei_read(sc, MEI_ME_CB_RW);
+		me_addr = MEI_HDR_ME_ADDR(hdr);
+		host_addr = MEI_HDR_HOST_ADDR(hdr);
+		len = MEI_HDR_LENGTH(hdr);
+		slots = MEI_SLOTS(len);
+		complete = (hdr & MEI_HDR_COMPLETE) != 0;
+		drained = true;
 
-	if (len > MEI_RX_MAX) {
-		device_printf(sc->sc_dev,
-		    "dropping %zu byte message from me_addr %u\n", len,
-		    MEI_HDR_ME_ADDR(hdr));
-		for (i = 0; i < slots; i++)
-			(void)mei_read(sc, MEI_ME_CB_RW);
-		mei_hcsr_set(sc, mei_hcsr_read(sc) | MEI_H_CSR_IG);
-		return;
-	}
+		if (len > MEI_RX_MAX) {
+			device_printf(sc->sc_dev,
+			    "dropping %zu byte message from me_addr %u\n", len,
+			    me_addr);
+			for (i = 0; i < slots; i++)
+				(void)mei_read(sc, MEI_ME_CB_RW);
+			continue;
+		}
 
-	slot = slots != 0 ? mei_read(sc, MEI_ME_CB_RW) : 0;
+		slot = slots != 0 ? mei_read(sc, MEI_ME_CB_RW) : 0;
 
-	/*
-	 * A flow control credit arrives unsolicited and must not satisfy a
-	 * waiting transaction.
-	 */
-	if (MEI_HDR_ME_ADDR(hdr) == MEI_HBM_ADDR &&
-	    (slot & 0xff) == MEI_HBM_FLOW_CONTROL) {
-		for (i = 1; i < slots; i++)
-			(void)mei_read(sc, MEI_ME_CB_RW);
+		/*
+		 * Route flow control credits directly to the target session
+		 * without disturbing waiting transactions.
+		 */
+		if (me_addr == MEI_HBM_ADDR && host_addr == MEI_HBM_ADDR &&
+		    (slot & 0xff) == MEI_HBM_FLOW_CONTROL) {
+			uint8_t fc_me = (slot >> 8) & 0xff;
+			uint8_t fc_host = (slot >> 16) & 0xff;
+
+			for (i = 1; i < slots; i++)
+				(void)mei_read(sc, MEI_ME_CB_RW);
+
+			mtx_lock(&sc->sc_mtx);
+			ms = mei_find_session_locked(sc, fc_me, fc_host);
+			if (ms != NULL) {
+				ms->ms_tx_credits++;
+				wakeup(&ms->ms_tx_credits);
+			}
+			mtx_unlock(&sc->sc_mtx);
+			continue;
+		}
+
 		mtx_lock(&sc->sc_mtx);
-		sc->sc_flowctl = true;
-		wakeup(&sc->sc_flowctl);
+		ms = mei_find_session_locked(sc, me_addr, host_addr);
+		if (ms == NULL || !ms->ms_connected) {
+			mtx_unlock(&sc->sc_mtx);
+			for (i = 1; i < slots; i++)
+				(void)mei_read(sc, MEI_ME_CB_RW);
+			continue;
+		}
+
+		if (ms->ms_rx_offset + len > MEI_RX_MAX) {
+			device_printf(sc->sc_dev,
+			    "dropping overflowing %zu byte fragment (offset %zu) for (%u,%u)\n",
+			    len, ms->ms_rx_offset, me_addr, host_addr);
+			ms->ms_rx_offset = 0;
+			mtx_unlock(&sc->sc_mtx);
+			for (i = 1; i < slots; i++)
+				(void)mei_read(sc, MEI_ME_CB_RW);
+			continue;
+		}
+
+		for (i = 0; i < slots; i++) {
+			if (i != 0)
+				slot = mei_read(sc, MEI_ME_CB_RW);
+			memcpy(
+			    &ms->ms_rx_buf[ms->ms_rx_offset + i * MEI_SLOT_SIZE],
+			    &slot, MIN(MEI_SLOT_SIZE, len - i * MEI_SLOT_SIZE));
+		}
+		ms->ms_rx_offset += len;
+
+		if (complete) {
+			ms->ms_rx_len = ms->ms_rx_offset;
+			ms->ms_rx_offset = 0;
+			ms->ms_rx_ready = true;
+			wakeup(&ms->ms_rx_buf);
+		}
 		mtx_unlock(&sc->sc_mtx);
+	}
+
+	if (drained) {
+		/* Tell the firmware the slots are free again. */
 		mei_hcsr_set(sc, mei_hcsr_read(sc) | MEI_H_CSR_IG);
-		return;
 	}
-
-	mtx_lock(&sc->sc_mtx);
-	for (i = 0; i < slots; i++) {
-		if (i != 0)
-			slot = mei_read(sc, MEI_ME_CB_RW);
-		memcpy(&sc->sc_rxbuf[i * MEI_SLOT_SIZE], &slot,
-		    MIN(MEI_SLOT_SIZE, len - i * MEI_SLOT_SIZE));
-	}
-	sc->sc_rxlen = len;
-	sc->sc_rx_me_addr = MEI_HDR_ME_ADDR(hdr);
-	sc->sc_rx_host_addr = MEI_HDR_HOST_ADDR(hdr);
-	sc->sc_rxready = true;
-	wakeup(&sc->sc_rxbuf);
-	mtx_unlock(&sc->sc_mtx);
-
-	/* Tell the firmware the slots are free again. */
-	mei_hcsr_set(sc, mei_hcsr_read(sc) | MEI_H_CSR_IG);
 }
 
 static int
 mei_xfer(struct mei_softc *sc, uint8_t me_addr, uint8_t host_addr,
     const void *req, size_t reqlen, void *res, size_t *reslen)
 {
+	struct mei_session *ms = &sc->sc_hbm_sess;
 	int error;
 
 	sx_xlock(&sc->sc_lock);
 
 	mtx_lock(&sc->sc_mtx);
-	sc->sc_rxready = false;
+	ms->ms_rx_ready = false;
+	ms->ms_rx_offset = 0;
 	mtx_unlock(&sc->sc_mtx);
 
 	error = mei_write_msg(sc, me_addr, host_addr, req, reqlen);
@@ -234,8 +319,8 @@ mei_xfer(struct mei_softc *sc, uint8_t me_addr, uint8_t host_addr,
 	}
 
 	mtx_lock(&sc->sc_mtx);
-	while (!sc->sc_rxready) {
-		error = msleep(&sc->sc_rxbuf, &sc->sc_mtx, 0, "meixfer",
+	while (!ms->ms_rx_ready) {
+		error = msleep(&ms->ms_rx_buf, &sc->sc_mtx, 0, "meixfer",
 		    hz * MEI_HBM_TIMEOUT);
 		if (error != 0) {
 			mtx_unlock(&sc->sc_mtx);
@@ -244,9 +329,9 @@ mei_xfer(struct mei_softc *sc, uint8_t me_addr, uint8_t host_addr,
 		}
 	}
 	if (res != NULL) {
-		if (*reslen > sc->sc_rxlen)
-			*reslen = sc->sc_rxlen;
-		memcpy(res, sc->sc_rxbuf, *reslen);
+		if (*reslen > ms->ms_rx_len)
+			*reslen = ms->ms_rx_len;
+		memcpy(res, ms->ms_rx_buf, *reslen);
 	}
 	mtx_unlock(&sc->sc_mtx);
 
@@ -499,25 +584,6 @@ mei_hbm_flow_control(struct mei_softc *sc, uint8_t me_addr, uint8_t host_addr)
 	return (error);
 }
 
-static int
-mei_hbm_flow_control_wait(struct mei_softc *sc)
-{
-	int error;
-
-	mtx_lock(&sc->sc_mtx);
-	while (!sc->sc_flowctl) {
-		error = msleep(&sc->sc_flowctl, &sc->sc_mtx, 0, "meiflow",
-		    hz * MEI_HBM_TIMEOUT);
-		if (error != 0) {
-			mtx_unlock(&sc->sc_mtx);
-			return (ETIMEDOUT);
-		}
-	}
-	sc->sc_flowctl = false;
-	mtx_unlock(&sc->sc_mtx);
-	return (0);
-}
-
 static const struct mei_client *
 mei_find_client(struct mei_softc *sc, const uint8_t *uuid)
 {
@@ -535,42 +601,30 @@ mei_read_fw_version(struct mei_softc *sc)
 	static const uint8_t uuids[2][16] = { MKHI_UUID_A, MKHI_UUID_B };
 	struct mkhi_fw_version_req req;
 	struct mkhi_fw_version_res res;
-	const struct mei_client *mc = NULL;
+	struct mei_session *ms = NULL;
 	size_t reslen = sizeof(res);
-	int error;
+	int error = ENOENT;
 
-	for (u_int i = 0; i < nitems(uuids) && mc == NULL; i++)
-		mc = mei_find_client(sc, uuids[i]);
-	if (mc == NULL) {
+	for (u_int i = 0; i < nitems(uuids); i++) {
+		error = mei_client_connect(sc->sc_dev, uuids[i], &ms);
+		if (error == 0)
+			break;
+	}
+	if (ms == NULL) {
 		device_printf(sc->sc_dev,
 		    "firmware offers no management interface client\n");
 		return;
 	}
 
-	mtx_lock(&sc->sc_mtx);
-	sc->sc_flowctl = false;
-	mtx_unlock(&sc->sc_mtx);
-
-	error = mei_hbm_client_connect(sc, mc->mc_me_addr, MEI_HOST_ADDR);
-	if (error != 0) {
-		device_printf(sc->sc_dev,
-		    "management interface refused the connection: %d\n", error);
-		return;
-	}
-
-	error = mei_hbm_flow_control(sc, mc->mc_me_addr, MEI_HOST_ADDR);
-	if (error != 0)
-		goto out;
-	error = mei_hbm_flow_control_wait(sc);
-	if (error != 0)
-		goto out;
-
 	memset(&req, 0, sizeof(req));
 	req.hdr.group_id = MKHI_GROUP_GEN;
 	req.hdr.command = MKHI_GEN_GET_FW_VERSION;
 
-	error = mei_xfer(sc, mc->mc_me_addr, MEI_HOST_ADDR, &req, sizeof(req),
-	    &res, &reslen);
+	error = mei_client_send(ms, &req, sizeof(req), MEI_HBM_TIMEOUT);
+	if (error != 0)
+		goto out;
+
+	error = mei_client_recv(ms, &res, sizeof(res), &reslen, MEI_HBM_TIMEOUT);
 	if (error != 0)
 		goto out;
 	if (reslen < sizeof(res) || res.hdr.result != 0) {
@@ -586,7 +640,7 @@ out:
 		device_printf(sc->sc_dev,
 		    "could not read the firmware version: %d\n", error);
 	}
-	mei_hbm_client_disconnect(sc, mc->mc_me_addr, MEI_HOST_ADDR);
+	mei_client_disconnect(ms);
 }
 
 static void
@@ -694,6 +748,267 @@ mei_sysctl_attach(struct mei_softc *sc)
 }
 
 static int
+mei_alloc_host_addr_locked(struct mei_softc *sc, uint8_t *addrp)
+{
+	struct mei_session *ms;
+	uint8_t cand;
+	bool used;
+
+	mtx_assert(&sc->sc_mtx, MA_OWNED);
+	for (u_int tries = 0;
+	    tries < (MEI_HOST_ADDR_MAX - MEI_HOST_ADDR_MIN + 1); tries++) {
+		cand = sc->sc_next_host_addr++;
+		if (sc->sc_next_host_addr > MEI_HOST_ADDR_MAX ||
+		    sc->sc_next_host_addr < MEI_HOST_ADDR_MIN)
+			sc->sc_next_host_addr = MEI_HOST_ADDR_MIN;
+		used = false;
+
+		TAILQ_FOREACH(ms, &sc->sc_sessions, ms_link) {
+			if (ms->ms_host_addr == cand) {
+				used = true;
+				break;
+			}
+		}
+
+		if (!used) {
+			*addrp = cand;
+			return (0);
+		}
+	}
+
+	return (EBUSY);
+}
+
+int
+mei_register_notify(mei_notify_cb_t attach_cb, mei_notify_cb_t detach_cb,
+	void *arg)
+{
+	struct mei_notifier *mn;
+	struct mei_softc *sc;
+
+	mn = malloc(sizeof(*mn), M_MEI, M_WAITOK | M_ZERO);
+	mn->mn_attach = attach_cb;
+	mn->mn_detach = detach_cb;
+	mn->mn_arg = arg;
+
+	sx_xlock(&mei_notify_lock);
+	TAILQ_INSERT_TAIL(&mei_notifiers, mn, mn_link);
+	if (attach_cb != NULL) {
+		TAILQ_FOREACH(sc, &mei_devices_list, sc_link)
+			attach_cb(sc->sc_dev, arg);
+	}
+	sx_xunlock(&mei_notify_lock);
+
+	return (0);
+}
+
+void
+mei_unregister_notify(mei_notify_cb_t attach_cb, mei_notify_cb_t detach_cb,
+	void *arg)
+{
+	struct mei_notifier *mn, *tmp;
+
+	sx_xlock(&mei_notify_lock);
+	TAILQ_FOREACH_SAFE(mn, &mei_notifiers, mn_link, tmp) {
+		if (mn->mn_attach == attach_cb && mn->mn_detach == detach_cb &&
+		    mn->mn_arg == arg) {
+			TAILQ_REMOVE(&mei_notifiers, mn, mn_link);
+			free(mn, M_MEI);
+			break;
+		}
+	}
+	sx_xunlock(&mei_notify_lock);
+}
+
+int
+mei_client_connect(device_t dev, const uint8_t uuid[16],
+	struct mei_session **sess)
+{
+	struct mei_softc *sc;
+	const struct mei_client *mc;
+	struct mei_session *ms;
+	int error;
+
+	if (dev == NULL || uuid == NULL || sess == NULL)
+		return (EINVAL);
+
+	sc = device_get_softc(dev);
+	if (sc == NULL)
+		return (ENODEV);
+
+	mc = mei_find_client(sc, uuid);
+	if (mc == NULL)
+		return (ENOENT);
+
+	ms = malloc(sizeof(*ms), M_MEI, M_WAITOK | M_ZERO);
+	ms->ms_sc = sc;
+	ms->ms_me_addr = mc->mc_me_addr;
+
+	mtx_lock(&sc->sc_mtx);
+	error = mei_alloc_host_addr_locked(sc, &ms->ms_host_addr);
+	if (error != 0) {
+		mtx_unlock(&sc->sc_mtx);
+		free(ms, M_MEI);
+		return (error);
+	}
+
+	ms->ms_connected = true;
+	TAILQ_INSERT_TAIL(&sc->sc_sessions, ms, ms_link);
+	mtx_unlock(&sc->sc_mtx);
+
+	error = mei_hbm_client_connect(sc, ms->ms_me_addr, ms->ms_host_addr);
+	if (error != 0)
+		goto fail;
+
+	/* Grant firmware an initial RX flow-control credit */
+	error = mei_hbm_flow_control(sc, ms->ms_me_addr, ms->ms_host_addr);
+	if (error != 0) {
+		mei_hbm_client_disconnect(sc, ms->ms_me_addr, ms->ms_host_addr);
+		goto fail;
+	}
+
+	*sess = ms;
+
+	return (0);
+
+fail:
+	mtx_lock(&sc->sc_mtx);
+	TAILQ_REMOVE(&sc->sc_sessions, ms, ms_link);
+	mtx_unlock(&sc->sc_mtx);
+	free(ms, M_MEI);
+
+	return (error);
+}
+
+void
+mei_client_disconnect(struct mei_session *ms)
+{
+	struct mei_softc *sc;
+	bool was_connected;
+	if (ms == NULL)
+		return;
+	sc = ms->ms_sc;
+	mtx_lock(&sc->sc_mtx);
+	was_connected = ms->ms_connected;
+	ms->ms_connected = false;
+	TAILQ_REMOVE(&sc->sc_sessions, ms, ms_link);
+	mtx_unlock(&sc->sc_mtx);
+	if (was_connected)
+		mei_hbm_client_disconnect(sc, ms->ms_me_addr, ms->ms_host_addr);
+	free(ms, M_MEI);
+}
+
+int
+mei_client_send(struct mei_session *ms, const void *buf, size_t len,
+	int timeout)
+{
+	struct mei_softc *sc;
+	const uint8_t *p = buf;
+	size_t off = 0;
+	int error;
+
+	if (ms == NULL || timeout <= 0 || (buf == NULL && len != 0))
+		return (EINVAL);
+
+	sc = ms->ms_sc;
+	
+	mtx_lock(&sc->sc_mtx);
+	if (!ms->ms_connected) {
+		mtx_unlock(&sc->sc_mtx);
+		return (ENOTCONN);
+	}
+
+	while (ms->ms_tx_credits == 0) {
+		error = msleep(&ms->ms_tx_credits, &sc->sc_mtx, 0, "meitx",
+			hz * timeout);
+		if (!ms->ms_connected) {
+			mtx_unlock(&sc->sc_mtx);
+			return (ENOTCONN);
+		}
+		if (error != 0) {
+			mtx_unlock(&sc->sc_mtx);
+			return (ETIMEDOUT);
+		}
+	}
+	ms->ms_tx_credits--;
+	ms->ms_rx_ready = false;
+	ms->ms_rx_offset = 0;
+	mtx_unlock(&sc->sc_mtx);
+
+	while (off < len) {
+		size_t max_payload = MIN(MEI_HDR_MAX_LENGTH,
+			(sc->sc_hbuf_depth - 1) * MEI_SLOT_SIZE);
+		size_t chunk = MIN(len - off, max_payload);
+		bool complete = (off + chunk == len);
+
+		while (MEI_SLOTS(chunk) + 1 > mei_hbuf_empty_slots(sc))
+			pause("meihbuf", 1);
+
+		sx_xlock(&sc->sc_lock);
+		error = mei_write_msg_frag(sc, ms->ms_me_addr, ms->ms_host_addr,
+		    p + off, chunk, complete);
+		sx_xunlock(&sc->sc_lock);
+	
+		if (error != 0) {
+			return (error);
+		}
+
+		off += chunk;
+	}
+
+	return (0);
+}
+
+int
+mei_client_recv(struct mei_session *ms, void *buf, size_t len, size_t *got,
+	int timeout)
+{
+	struct mei_softc *sc;
+	size_t copied;
+	int error;
+
+	if (ms == NULL || got == NULL || timeout <= 0 ||
+		(buf == NULL && len != 0))
+		return (EINVAL);
+
+	sc = ms->ms_sc;
+
+	mtx_lock(&sc->sc_mtx);
+	if (!ms->ms_connected) {
+		mtx_unlock(&sc->sc_mtx);
+		return (ENOTCONN);
+	}
+
+	while (!ms->ms_rx_ready) {
+		error = msleep(&ms->ms_rx_buf, &sc->sc_mtx, 0, "meirx",
+		    hz * timeout);
+		if (!ms->ms_connected) {
+			mtx_unlock(&sc->sc_mtx);
+			return (ENOTCONN);
+		}
+		if (error != 0) {
+			mtx_unlock(&sc->sc_mtx);
+			return (ETIMEDOUT);
+		}
+	}
+
+	copied = MIN(len, ms->ms_rx_len);
+	memcpy(buf, ms->ms_rx_buf, copied);
+	ms->ms_rx_ready = false;
+	ms->ms_rx_offset = 0;
+	mtx_unlock(&sc->sc_mtx);
+
+	/* Replenish RX flow-control credit for the next message. */
+	error = mei_hbm_flow_control(sc, ms->ms_me_addr, ms->ms_host_addr);
+	if (error != 0)
+		return (error);
+
+	*got = copied;
+
+	return (0);
+}
+
+static int
 mei_probe(device_t dev)
 {
 	const struct mei_device *id;
@@ -715,6 +1030,7 @@ static int
 mei_attach(device_t dev)
 {
 	struct mei_softc *sc;
+	struct mei_notifier *mn;
 	int error, rid;
 
 	sc = device_get_softc(dev);
@@ -725,6 +1041,12 @@ mei_attach(device_t dev)
 
 	sx_init(&sc->sc_lock, "mei");
 	mtx_init(&sc->sc_mtx, "mei rx", NULL, MTX_DEF);
+	TAILQ_INIT(&sc->sc_sessions);
+	sc->sc_next_host_addr = MEI_HOST_ADDR_MIN;
+	sc->sc_hbm_sess.ms_sc = sc;
+	sc->sc_hbm_sess.ms_me_addr = MEI_HBM_ADDR;
+	sc->sc_hbm_sess.ms_host_addr = MEI_HBM_ADDR;
+	sc->sc_hbm_sess.ms_connected = true;
 
 	rid = PCIR_BAR(0);
 	sc->sc_mem = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &rid,
@@ -785,6 +1107,15 @@ mei_attach(device_t dev)
 		device_printf(dev, "firmware version %s\n", sc->sc_fw_version);
 
 	mei_sysctl_attach(sc);
+
+	sx_xlock(&mei_notify_lock);
+	TAILQ_INSERT_TAIL(&mei_devices_list, sc, sc_link);
+	TAILQ_FOREACH(mn, &mei_notifiers, mn_link) {
+		if (mn->mn_attach != NULL)
+			mn->mn_attach(dev, mn->mn_arg);
+	}
+	sx_xunlock(&mei_notify_lock);
+
 	return (0);
 
 fail:
@@ -805,8 +1136,26 @@ static int
 mei_detach(device_t dev)
 {
 	struct mei_softc *sc;
+	struct mei_notifier *mn;
+	struct mei_session *ms;
 
 	sc = device_get_softc(dev);
+
+	sx_xlock(&mei_notify_lock);
+	TAILQ_FOREACH(mn, &mei_notifiers, mn_link) {
+		if (mn->mn_detach != NULL)
+			mn->mn_detach(dev, mn->mn_arg);
+	}
+	TAILQ_REMOVE(&mei_devices_list, sc, sc_link);
+	sx_xunlock(&mei_notify_lock);
+	/* Mark any remaining sessions disconnected and wake blocked threads */
+	mtx_lock(&sc->sc_mtx);
+	TAILQ_FOREACH(ms, &sc->sc_sessions, ms_link) {
+		ms->ms_connected = false;
+		wakeup(&ms->ms_tx_credits);
+		wakeup(&ms->ms_rx_buf);
+	}
+	mtx_unlock(&sc->sc_mtx);
 
 	mei_hbm_host_stop(sc, MEI_STOP_DRIVER);
 	mei_hw_stop(sc);
@@ -840,11 +1189,23 @@ static int
 mei_resume(device_t dev)
 {
 	struct mei_softc *sc;
+	struct mei_session *ms;
 	int error;
 
 	sc = device_get_softc(dev);
 
 	/* The firmware drops all host state across suspend. */
+	mtx_lock(&sc->sc_mtx);
+	TAILQ_FOREACH(ms, &sc->sc_sessions, ms_link) {
+		ms->ms_connected = false;
+		ms->ms_tx_credits = 0;
+		ms->ms_rx_ready = false;
+		ms->ms_rx_offset = 0;
+		wakeup(&ms->ms_tx_credits);
+		wakeup(&ms->ms_rx_buf);
+	}
+	mtx_unlock(&sc->sc_mtx);
+	
 	sc->sc_nclients = 0;
 	sc->sc_fw_version[0] = '\0';
 
@@ -861,7 +1222,7 @@ mei_resume(device_t dev)
 	}
 
 	mei_read_fw_version(sc);
-	return (error);
+	return (0);
 }
 
 static device_method_t mei_methods[] = {

@@ -10,8 +10,12 @@
 /* The enumeration bitmap can describe 256 clients; cap what is reported. */
 #define	MEI_CLIENTS_MAX		32
 
-/* Longest payload this driver reads in one packet. */
-#define	MEI_RX_MAX		512
+/* Longest reassembled message payload supported per session. */
+#define	MEI_RX_MAX		32768
+
+/* Host address 0 is reserved for HBM. */
+#define	MEI_HOST_ADDR_MIN	1
+#define	MEI_HOST_ADDR_MAX	254
 
 struct mei_client {
 	uint8_t		mc_me_addr;
@@ -29,6 +33,23 @@ struct mei_device {
 	int		md_ready_timeout;	/* seconds to wait for ME_RDY */
 };
 
+struct mei_softc;
+
+struct mei_session {
+	struct mei_softc	*ms_sc;
+	uint8_t			ms_me_addr;
+	uint8_t			ms_host_addr;
+	bool			ms_connected;
+
+	uint8_t			ms_rx_buf[MEI_RX_MAX];
+	size_t			ms_rx_len;
+	size_t			ms_rx_offset;
+	bool			ms_rx_ready;
+	int			ms_tx_credits;
+
+	TAILQ_ENTRY(mei_session)	ms_link;
+};
+
 struct mei_softc {
 	device_t		sc_dev;
 	const struct mei_device	*sc_id;
@@ -44,17 +65,17 @@ struct mei_softc {
 	uint8_t			sc_hbm_major;
 	uint8_t			sc_hbm_minor;
 
-	uint8_t			sc_rxbuf[MEI_RX_MAX];
-	size_t			sc_rxlen;
-	uint8_t			sc_rx_me_addr;
-	uint8_t			sc_rx_host_addr;
-	bool			sc_rxready;
-	bool			sc_flowctl;	/* firmware granted a credit */
+	struct mei_session	sc_hbm_sess;
+	TAILQ_HEAD(, mei_session)	sc_sessions;
+	uint8_t			sc_next_host_addr;
+	bool			sc_detaching;
 
 	struct mei_client	sc_clients[MEI_CLIENTS_MAX];
 	u_int			sc_nclients;
 
 	char			sc_fw_version[32];
+	TAILQ_ENTRY(mei_softc)	sc_link;
 };
 
 #endif /* _DEV_INTEL_MEIVAR_H_ */
+

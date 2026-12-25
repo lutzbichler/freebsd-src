@@ -857,6 +857,7 @@ _lio=		lio
 .endif
 _lnlgpio=	lnlgpio
 _mana=		mana
+_mei=		mei
 _nctgpio=	nctgpio
 _ncthwm=	ncthwm
 _nfe=		nfe

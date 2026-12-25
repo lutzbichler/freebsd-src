@@ -51,9 +51,10 @@
 #define	MEI_HDR_COMPLETE	0x80000000
 #define	MEI_HDR_MAX_LENGTH	511
 
-#define	MEI_HDR(me, host, len)						\
+#define	MEI_HDR_FRAG(me, host, len, complete)				\
 	(((me) & 0xff) | (((host) & 0xff) << 8) |			\
-	    (((len) & 0x1ff) << 16) | MEI_HDR_COMPLETE)
+	    (((len) & 0x1ff) << 16) | ((complete) ? MEI_HDR_COMPLETE : 0))
+#define	MEI_HDR(me, host, len)	MEI_HDR_FRAG(me, host, len, 1)
 
 /* Host bus messages travel between address 0 on both sides. */
 #define	MEI_HBM_ADDR		0
@@ -202,3 +203,4 @@ struct mkhi_fw_version_res {
 	  0xba, 0xdf, 0x0f, 0xb7, 0xed, 0x68, 0x2a, 0xeb }
 
 #endif /* _DEV_INTEL_MEIREG_H_ */
+
