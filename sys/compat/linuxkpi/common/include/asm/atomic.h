@@ -265,7 +265,7 @@ atomic_cmpxchg(atomic_t *v, int old, int new)
 	__ret.val;							\
 })
 
-#define try_cmpxchg(p, op, n)							\
+#define	try_cmpxchg(p, op, n)							\
 ({										\
 	__typeof(p) __op = (__typeof((p)))(op);					\
 	__typeof(*(p)) __o = *__op;						\
@@ -274,8 +274,9 @@ atomic_cmpxchg(atomic_t *v, int old, int new)
 		*__op = __p;							\
 	(__p == __o);								\
 })
+#define	try_cmpxchg64(p, op, n)	try_cmpxchg(p, op, n)
 
-#define __atomic_try_cmpxchg(type, _p, _po, _n)		\
+#define	__atomic_try_cmpxchg(type, _p, _po, _n)		\
 ({							\
 	__typeof(_po) __po = (_po);			\
 	__typeof(*(_po)) __r, __o = *__po;		\
