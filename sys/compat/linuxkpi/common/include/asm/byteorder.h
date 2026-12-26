@@ -33,6 +33,8 @@
 #include <sys/endian.h>
 #include <asm/types.h>
 
+#include <linux/swab.h>
+
 #if BYTE_ORDER == LITTLE_ENDIAN
 #define	__LITTLE_ENDIAN
 #else
@@ -89,7 +91,6 @@
 #define	__be16_to_cpup(x)	be16toh(*((const uint16_t *)(x)))
 #define	be16_to_cpup(x)		__be16_to_cpup(x)
 
-
 #define	__cpu_to_le64s(x)	do { *((uint64_t *)(x)) = cpu_to_le64p((x)); } while (0)
 #define	cpu_to_le64s(x)		__cpu_to_le64s(x)
 #define	__le64_to_cpus(x)	do { *((uint64_t *)(x)) = le64_to_cpup((x)); } while (0)
@@ -114,10 +115,6 @@
 #define	cpu_to_be16s(x)		__cpu_to_be16s(x)
 #define	__be16_to_cpus(x)	do { *((uint16_t *)(x)) = be16_to_cpup((x)); } while (0)
 #define	be16_to_cpus(x)		__be16_to_cpus(x)
-
-#define	swab16(x)	bswap16(x)
-#define	swab32(x)	bswap32(x)
-#define	swab64(x)	bswap64(x)
 
 static inline void
 be64_add_cpu(uint64_t *var, uint64_t val)
