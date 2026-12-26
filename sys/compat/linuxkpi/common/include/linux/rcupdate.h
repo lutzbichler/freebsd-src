@@ -106,7 +106,7 @@ extern int linuxkpi_rcu_debug;
 ({									\
     RCU_WARN_ONCE(!(c), "%s:%d: condition for %s failed\n",		\
 	__func__, __LINE__, __XSTRING(n));				\
-    rcu_dereference(p);							\
+    ((__typeof(*(p)) *)(p));						\
 })
 
 #define	rcu_dereference_protected(p, c)					\
