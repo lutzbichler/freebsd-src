@@ -381,3 +381,26 @@ lkpi_i2c_del_adapter(struct i2c_adapter *adapter)
 	sx_xunlock(&lkpi_sx_i2c);
 	return (rv);
 }
+
+static void
+lkpi_devm_i2c_del_adapter(void *data)
+{
+
+	lkpi_i2c_del_adapter(data);
+}
+
+int
+lkpi_devm_i2c_add_adapter(struct device *dev, struct i2c_adapter *adapter)
+{
+	int rv;
+
+	if (adapter->dev.parent == NULL)
+		adapter->dev.parent = dev;
+
+	rv = lkpi_i2c_add_adapter(adapter);
+	if (rv != 0)
+		return (rv);
+
+	return (devm_add_action_or_reset(dev, lkpi_devm_i2c_del_adapter,
+		adapter));
+}
