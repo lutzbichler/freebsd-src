@@ -1,8 +1,16 @@
-/* Public domain. */
+/*
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) Lutz Bichler <Lutz.Bichler@gmail.com>
+ */
 
 #ifndef _LINUXKPI_LINUX_MEDIA_BUS_FORMAT_H_
 #define _LINUXKPI_LINUX_MEDIA_BUS_FORMAT_H_
 
-#define MEDIA_BUS_FMT_FIXED 1
+#define	MEDIA_BUS_FMT_FIXED 			0x0001
+#define	MEDIA_BUS_FMT_RGB666_1X18		0x1009
+#define	MEDIA_BUS_FMT_RGB888_1X24		0x100a
+#define	MEDIA_BUS_FMT_RGB666_1X24_CPADHI	0x1015
+#define	MEDIA_BUS_FMT_RGB565_1X16		0x1017
 
 #endif	/* _LINUXKPI_LINUX_MEDIA_BUS_FORMAT_H_ */
