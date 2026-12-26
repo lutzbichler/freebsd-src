@@ -1,4 +1,8 @@
-/* Public domain. */
+/*
+ * Copyright (c) 2026 Lutz Bichler
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
 
 #ifndef _LINUXKPI_LINUX_SUSPEND_H_
 #define _LINUXKPI_LINUX_SUSPEND_H_
@@ -59,6 +63,12 @@ pm_suspend_in_progress(void)
 
 static inline bool
 pm_hibernate_is_recovering(void)
+{
+	return (false);
+}
+
+static inline bool
+pm_hibernation_mode_is_suspend(void)
 {
 	return (false);
 }
