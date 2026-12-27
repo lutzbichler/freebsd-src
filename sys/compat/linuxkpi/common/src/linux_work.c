@@ -139,23 +139,30 @@ linux_queue_work_on(int cpu __unused, struct workqueue_struct *wq,
 		[WORK_ST_EXEC] = WORK_ST_TASK,		/* queue task another time */
 		[WORK_ST_CANCEL] = WORK_ST_TASK,	/* start queuing task again */
 	};
+	int st;
+
+	if (atomic_read(&work->disabled) != 0)
+		return (false);
 
 	if (atomic_read(&wq->draining) != 0)
 		return (!work_pending(work));
 
-	switch (linux_update_state(&work->state, states)) {
-	case WORK_ST_EXEC:
-	case WORK_ST_CANCEL:
-		if (linux_work_exec_unblock(work) != 0)
-			return (true);
-		/* FALLTHROUGH */
-	case WORK_ST_IDLE:
-		work->work_queue = wq;
-		taskqueue_enqueue(wq->taskqueue, &work->work_task);
-		return (true);
-	default:
+	st = linux_update_state(&work->state, states);
+	if (st != WORK_ST_IDLE && st != WORK_ST_EXEC && st != WORK_ST_CANCEL)
 		return (false);		/* already on a queue */
+
+	if (atomic_read(&work->disabled) != 0) {
+		atomic_cmpxchg(&work->state, WORK_ST_TASK, WORK_ST_IDLE);
+		return (false);
 	}
+
+	if ((st == WORK_ST_EXEC || st == WORK_ST_CANCEL) &&
+	    linux_work_exec_unblock(work) != 0)
+		return (true);
+
+	work->work_queue = wq;
+	taskqueue_enqueue(wq->taskqueue, &work->work_task);
+	return (true);
 }
 
 /*
@@ -222,7 +229,11 @@ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq,
 		[WORK_ST_EXEC] = WORK_ST_TIMER,		/* start timeout */
 		[WORK_ST_CANCEL] = WORK_ST_TIMER,	/* start timeout */
 	};
-	bool res;
+	int st;
+	bool res = false;
+
+	if (atomic_read(&dwork->work.disabled) != 0)
+		return (false);
 
 	if (atomic_read(&wq->draining) != 0)
 		return (!work_pending(&dwork->work));
@@ -235,34 +246,35 @@ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq,
 		delay = INT_MAX;
 
 	mtx_lock(&dwork->timer.mtx);
-	switch (linux_update_state(&dwork->work.state, states)) {
-	case WORK_ST_EXEC:
-	case WORK_ST_CANCEL:
-		if (delay == 0 && linux_work_exec_unblock(&dwork->work)) {
-			dwork->timer.expires = jiffies;
-			res = true;
-			goto out;
-		}
-		/* FALLTHROUGH */
-	case WORK_ST_IDLE:
-		dwork->work.work_queue = wq;
-		dwork->timer.expires = jiffies + delay;
+	st = linux_update_state(&dwork->work.state, states);
+	if (st != WORK_ST_IDLE && st != WORK_ST_EXEC && st != WORK_ST_CANCEL)
+		goto out;
 
-		if (delay == 0) {
-			linux_delayed_work_enqueue(dwork);
-		} else if (unlikely(cpu != WORK_CPU_UNBOUND)) {
-			callout_reset_on(&dwork->timer.callout, delay,
-			    &linux_delayed_work_timer_fn, dwork, cpu);
-		} else {
-			callout_reset(&dwork->timer.callout, delay,
-			    &linux_delayed_work_timer_fn, dwork);
-		}
-		res = true;
-		break;
-	default:
-		res = false;
-		break;
+	if (atomic_read(&dwork->work.disabled) != 0) {
+		atomic_cmpxchg(&dwork->work.state, WORK_ST_TIMER, WORK_ST_IDLE);
+		goto out;
 	}
+
+	if ((st == WORK_ST_EXEC || st == WORK_ST_CANCEL) &&
+	    delay == 0 && linux_work_exec_unblock(&dwork->work)) {
+		dwork->timer.expires = jiffies;
+		res = true;
+		goto out;
+	}
+
+	dwork->work.work_queue = wq;
+	dwork->timer.expires = jiffies + delay;
+	if (delay == 0) {
+		linux_delayed_work_enqueue(dwork);
+	} else if (unlikely(cpu != WORK_CPU_UNBOUND)) {
+		callout_reset_on(&dwork->timer.callout, delay,
+				 &linux_delayed_work_timer_fn, dwork, cpu);
+	} else {
+		callout_reset(&dwork->timer.callout, delay,
+			      &linux_delayed_work_timer_fn, dwork);
+	}
+	res = true;
+
 out:
 	mtx_unlock(&dwork->timer.mtx);
 	return (res);
@@ -440,6 +452,43 @@ retry:
 }
 
 /*
+ * This function disables the given work structure in a
+ * non-blocking fashion. It returns non-zero if the work was
+ * successfully cancelled. Else the work may still be busy or already
+ * cancelled.
+ */
+bool
+linux_disable_work(struct work_struct *work)
+{
+	atomic_inc(&work->disabled);
+
+	return (linux_cancel_work(work));
+}
+
+/*
+ * This function cancels the given work structure in a synchronous
+ * fashion. It returns non-zero if the work was successfully
+ * cancelled. Else the work was already cancelled.
+ */
+bool
+linux_disable_work_sync(struct work_struct *work)
+{
+	atomic_inc(&work->disabled);
+
+	return (linux_cancel_work_sync(work));
+}
+
+/*
+ * This function enables the given work structure. It returns true
+ * if the work was successfully enabled.
+ */
+bool
+linux_enable_work(struct work_struct *work)
+{
+	return (atomic_dec_return(&work->disabled) == 0);
+}
+
+/*
  * This function atomically stops the timer and callback. The timer
  * callback will not be called after this function returns. This
  * functions returns true when the timeout was cancelled. Else the
@@ -584,6 +633,41 @@ linux_cancel_delayed_work_sync(struct delayed_work *dwork)
 	} while (ret);
 
 	return (res);
+}
+
+/*
+ * This function disables the given work structure It returns true if
+ * the work was successfully cancelled. Else the work was already cancelled.
+ */
+bool
+linux_disable_delayed_work(struct delayed_work *dwork)
+{
+	atomic_inc(&dwork->work.disabled);
+
+	return (linux_cancel_delayed_work(dwork));
+}
+
+/*
+ * This function disables the given work structure in a synchronous
+ * fashion. It returns true if the work was successfully
+ * cancelled. Else the work was already cancelled.
+ */
+bool
+linux_disable_delayed_work_sync(struct delayed_work *dwork)
+{
+	atomic_inc(&dwork->work.disabled);
+
+	return (linux_cancel_delayed_work_sync(dwork));
+}
+
+/*
+ * This function enables the given work structure. It returns true
+ * if the work was successfully enabled.
+ */
+bool
+linux_enable_delayed_work(struct delayed_work *dwork)
+{
+	return (atomic_dec_return(&dwork->work.disabled) == 0);
 }
 
 /*
