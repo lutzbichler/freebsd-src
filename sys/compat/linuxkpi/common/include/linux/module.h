@@ -147,6 +147,9 @@ try_module_get(struct module *module)
 
 #define	postcore_initcall(fn)	module_init(fn)
 
+#define	subsys_initcall(fn)						\
+	SYSINIT(fn, SI_SUB_DRIVERS, SI_ORDER_ANY, _module_run, (fn))
+
 #define ALLOW_ERROR_INJECTION(x, y)
 
 #endif	/* _LINUXKPI_LINUX_MODULE_H_ */
