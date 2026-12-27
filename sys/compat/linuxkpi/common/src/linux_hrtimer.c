@@ -44,7 +44,7 @@ hrtimer_call_handler(void *arg)
 
 	if (ret == HRTIMER_RESTART) {
 		callout_schedule_sbt(&hrtimer->callout,
-		    nstosbt(hrtimer->expires), nstosbt(hrtimer->precision), 0);
+		    nstosbt(hrtimer->node.expires), nstosbt(hrtimer->precision), 0);
 	} else {
 		callout_deactivate(&hrtimer->callout);
 	}
@@ -125,7 +125,7 @@ linuxkpi_hrtimer_setup(struct hrtimer *hrtimer,
 void
 linux_hrtimer_set_expires(struct hrtimer *hrtimer, ktime_t time)
 {
-	hrtimer->expires = ktime_to_ns(time);
+	hrtimer->node.expires = ktime_to_ns(time);
 }
 
 void
@@ -147,12 +147,38 @@ linux_hrtimer_start_range_ns(struct hrtimer *hrtimer, ktime_t time,
 	mtx_unlock(&hrtimer->mtx);
 }
 
-void
+
+u64
 linux_hrtimer_forward_now(struct hrtimer *hrtimer, ktime_t interval)
 {
+	ktime_t now, delta;
+	u64 overrun = 1;
+
+	if (interval <= 0)
+		return (0);
+
+	now = ktime_get();
 
 	mtx_lock(&hrtimer->mtx);
-	callout_reset_sbt(&hrtimer->callout, nstosbt(ktime_to_ns(interval)),
-	    nstosbt(hrtimer->precision), hrtimer_call_handler, hrtimer, 0);
+	delta = ktime_sub(now, hrtimer->node.expires);
+	if (delta < 0) {
+		mtx_unlock(&hrtimer->mtx);
+		return (0);
+	}
+
+	if (delta >= interval) {
+		u64 increment = ktime_divns(delta, ktime_to_ns(interval));
+
+		hrtimer->node.expires = ktime_add_ns(hrtimer->node.expires,
+			increment * ktime_to_ns(interval));
+		overrun += increment;
+	}
+	hrtimer->node.expires = ktime_add(hrtimer->node.expires, interval);
+
+	callout_reset_sbt(&hrtimer->callout,
+		nstosbt(ktime_to_ns(ktime_sub(hrtimer->node.expires, now))),
+		nstosbt(hrtimer->precision), hrtimer_call_handler, hrtimer, 0);
 	mtx_unlock(&hrtimer->mtx);
+
+	return (overrun);
 }
