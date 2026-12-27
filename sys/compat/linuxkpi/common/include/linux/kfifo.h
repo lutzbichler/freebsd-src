@@ -34,6 +34,14 @@
 #include <linux/slab.h>
 #include <linux/gfp.h>
 
+struct kfifo {
+		size_t		total;
+		size_t		count;
+		size_t		first;
+		size_t		last;
+		void*		head;
+};
+
 /*
  * INIT_KFIFO() is used to initialize the structure declared with
  * DECLARE_KFIFO(). It doesn't work with DECLARE_KFIFO_PTR().
@@ -47,22 +55,31 @@
 	})
 
 #define	DECLARE_KFIFO(_name, _type, _size)				\
-	struct kfifo_ ## _name {					\
-		size_t		total;					\
-		size_t		count;					\
-		size_t		first;					\
-		size_t		last;					\
-		_type		head[_size];				\
+	union kfifo_ ## _name {						\
+		struct kfifo	kfifo;					\
+		struct {						\
+			size_t		total;				\
+			size_t		count;				\
+			size_t		first;				\
+			size_t		last;				\
+			_type		head[_size];			\
+		};							\
 	} _name
 
 #define	DECLARE_KFIFO_PTR(_name, _type)					\
-	struct kfifo_ ## _name {					\
-		size_t		total;					\
-		size_t		count;					\
-		size_t		first;					\
-		size_t		last;					\
-		_type		*head;					\
+	union kfifo_ ## _name {						\
+		struct kfifo	kfifo;					\
+		struct {						\
+			size_t		total;				\
+			size_t		count;				\
+			size_t		first;				\
+			size_t		last;				\
+			_type		*head;				\
+		};							\
 	} _name
+
+#define	_KFIFO_ESIZE(_kf)						\
+	_Generic((_kf)->head, void *: (size_t)1, default: sizeof(*(_kf)->head))
 
 #define	kfifo_len(_kf)							\
 ({									\
@@ -120,7 +137,10 @@
 ({									\
 	int _error;							\
 									\
-	(_kf)->head = kmalloc(sizeof(__typeof(*(_kf)->head)) * (_s), _gfp); \
+	(_kf)->count = 0;						\
+	(_kf)->first = 0;						\
+	(_kf)->last = 0;						\
+	(_kf)->head = kmalloc(_KFIFO_ESIZE(_kf) * (_s), _gfp);		\
 	if ((_kf)->head == NULL)					\
 		_error = ENOMEM;					\
 	else {								\
@@ -136,6 +156,86 @@
 	kfree((_kf)->head);						\
 	(_kf)->head = NULL;						\
 	(_kf)->total = (_kf)->count = (_kf)->first = (_kf)->last = 0;	\
+})
+
+#define	kfifo_in(_kf, _s, _n)						\
+({									\
+	__typeof(_kf) _fifo = (_kf);					\
+	const uint8_t *_buf = (const uint8_t *)(_s);			\
+	uint8_t *_head = (uint8_t *)(_fifo)->head;			\
+	size_t _esize = _KFIFO_ESIZE(_kf);				\
+	unsigned int _i, _cnt = (_n);					\
+									\
+	for (_i = 0; _i < _cnt; _i++) {					\
+		if (kfifo_is_full(_fifo))				\
+			break;						\
+			memcpy(_head + (_fifo)->last * _esize,		\
+			_buf + _i * _esize, _esize);			\
+			(_fifo)->count++;				\
+			if (++(_fifo)->last >= (_fifo)->total)		\
+				(_fifo)->last = 0;			\
+	}								\
+	_i;								\
+})
+
+#define	kfifo_out(_kf, _s, _n)						\
+({									\
+	__typeof(_kf) _fifo = (_kf);					\
+	uint8_t *_buf = (uint8_t *)(_s);				\
+	const uint8_t *_head = (const uint8_t *)(_fifo)->head;		\
+	size_t _esize = _KFIFO_ESIZE(_kf);				\
+	unsigned int _i, _cnt = (_n);					\
+									\
+	for (_i = 0; _i < _cnt; _i++) {					\
+		if (kfifo_is_empty(_fifo))				\
+			break;						\
+			memcpy(_buf + _i * _esize,			\
+			_head + (_fifo)->first * _esize, _esize);	\
+			(_fifo)->count--;				\
+			if (++(_fifo)->first >= (_fifo)->total)		\
+				(_fifo)->first = 0;			\
+	}								\
+	_i;								\
+})
+
+#define	kfifo_out_peek(_kf, _s, _n)					\
+({									\
+	__typeof(_kf) _fifo = (_kf);					\
+	uint8_t *_buf = (uint8_t *)(_s);				\
+	const uint8_t *_head = (const uint8_t *)(_fifo)->head;		\
+	size_t _esize = _KFIFO_ESIZE(_kf);				\
+	unsigned int _i, _cnt = MIN((_n), (_fifo)->count);		\
+	size_t _idx = (_fifo)->first;					\
+									\
+	for (_i = 0; _i < _cnt; _i++) {					\
+		memcpy(_buf + _i * _esize,				\
+		_head + _idx * _esize, _esize);			\
+		if (++_idx >= (_fifo)->total)				\
+			_idx = 0;					\
+	}								\
+	_i;								\
+})
+
+#define	kfifo_in_spinlocked(_kf, _s, _n, _l)				\
+({									\
+	unsigned long _flags;						\
+	unsigned int _ret;						\
+									\
+	spin_lock_irqsave(_l, _flags);					\
+	_ret = kfifo_in(_kf, _s, _n);					\
+	spin_unlock_irqrestore(_l, _flags);				\
+	_ret;								\
+})
+
+#define	kfifo_out_spinlocked(_kf, _s, _n, _l)				\
+({									\
+	unsigned long _flags;						\
+	unsigned int _ret;						\
+									\
+	spin_lock_irqsave(_l, _flags);					\
+	_ret = kfifo_out(_kf, _s, _n);					\
+	spin_unlock_irqrestore(_l, _flags);				\
+	_ret;								\
 })
 
 #endif	/* _LINUXKPI_LINUX_KFIFO_H_*/
