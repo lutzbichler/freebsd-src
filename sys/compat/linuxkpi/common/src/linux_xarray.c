@@ -487,3 +487,27 @@ xa_find(struct xarray *xa, unsigned long *pindex, unsigned long max,
 
 	return (retval);
 }
+
+unsigned int
+xa_extract(struct xarray *xa, void **dst, unsigned long start,
+	   unsigned long end, unsigned int n, xa_mark_t mark)
+{
+	unsigned long index;
+	void *entry;
+	unsigned int copied;
+
+	if (n == 0 || start > end)
+		return (0);
+
+	index = start;
+	copied = 0;
+
+	while ((entry = xa_find(xa, &index, end, mark)) != NULL) {
+		dst[copied++] = entry;
+		if (copied == n || index == ULONG_MAX)
+			break;
+		index++;
+	}
+
+	return (copied);
+}
