@@ -103,4 +103,10 @@
 
 #define	OPTIMIZER_HIDE_VAR(var)        __asm__ ("" : "=r" (var) : "0" (var))
 
+#ifdef __GNUC__
+#define	GCC_VERSION		(__GNUC__ * 10000 + __GNUC_MINOR__ * 100 + __GNUC_PATCHLEVEL__)
+#else
+#define	GCC_VERSION		0
+#endif
+
 #endif	/* _LINUXKPI_LINUX_COMPILER_H_ */
