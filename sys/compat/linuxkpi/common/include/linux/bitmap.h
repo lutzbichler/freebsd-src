@@ -532,4 +532,28 @@ bitmap_write(unsigned long *dst, unsigned long src, unsigned long start,
 	dst[i + 1] |= (src >> space);
 }
 
+static inline unsigned int
+bitmap_weighted_or(unsigned long *dst, const unsigned long *first,
+	const unsigned long *second, unsigned int nr)
+{
+	unsigned int end, i, weight;
+	unsigned long mask;
+
+	end = nr / BITS_PER_LONG;
+	weight = 0;
+
+	for (i = 0; i < end; i++) {
+		dst[i] = first[i] | second[i];
+		weight += hweight_long(dst[i]);
+	}
+
+	if (nr % BITS_PER_LONG) {
+		mask = BITMAP_LAST_WORD_MASK(nr);
+		dst[i] = first[i] | second[i];
+		weight += hweight_long(dst[i] & mask);
+	}
+
+	return (weight);
+}
+
 #endif					/* _LINUXKPI_LINUX_BITMAP_H_ */
