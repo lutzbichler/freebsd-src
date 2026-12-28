@@ -62,13 +62,20 @@
 #define SZ_256M	(1024 * 1024 * 256)
 #define SZ_512M	(1024 * 1024 * 512)
 
-#define SZ_1G	(1024 * 1024 * 1024 * 1)
-#define SZ_2G	(1024 * 1024 * 1024 * 2)
-#define SZ_4G	(1024 * 1024 * 1024 * 4)
-#define SZ_8G	(1024 * 1024 * 1024 * 8)
-#define SZ_16G	(1024 * 1024 * 1024 * 16)
-#define SZ_32G	(1024 * 1024 * 1024 * 32)
+#define SZ_1G	(1024UL * 1024 * 1024 * 1)
+#define SZ_2G	(1024ULL * 1024 * 1024 * 2)
 
-#define SZ_64T	(1024 * 1024 * 1024 * 1024 * 64)
+#define SZ_4G	(1024ULL * 1024 * 1024 * 4)
+#define SZ_8G	(1024ULL * 1024 * 1024 * 8)
+#define SZ_16G	(1024ULL * 1024 * 1024 * 16)
+#define SZ_32G	(1024ULL * 1024 * 1024 * 32)
+
+#define SZ_1T	(1024ULL * 1024 * 1024 * 1024 * 1)
+#define SZ_2T	(1024ULL * 1024 * 1024 * 1024 * 2)
+#define SZ_4T	(1024ULL * 1024 * 1024 * 1024 * 4)
+#define SZ_8T	(1024ULL * 1024 * 1024 * 1024 * 8)
+#define SZ_16T	(1024ULL * 1024 * 1024 * 1024 * 16)
+#define SZ_32T	(1024ULL * 1024 * 1024 * 1024 * 32)
+#define SZ_64T	(1024ULL * 1024 * 1024 * 1024 * 64)
 
 #endif
