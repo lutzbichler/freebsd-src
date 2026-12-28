@@ -88,6 +88,15 @@
 #define	guard(_name)							\
     CLASS(_name, __UNIQUE_ID(guard))
 
+#define ACQUIRE(_name, _var)						\
+    CLASS(_name, _var)
+
+#define ACQUIRE_ERR(_name, _var)					\
+    ({									\
+	    void *__ptr = LKPI_CLASS_NAME(_name, _ptr)(_var);		\
+	    IS_ERR(__ptr) ? PTR_ERR(__ptr) : 0;				\
+    })
+
 #define	DEFINE_FREE(_name, _type, _f)					\
     static inline void							\
     __free_ ## _name(void *p)						\
