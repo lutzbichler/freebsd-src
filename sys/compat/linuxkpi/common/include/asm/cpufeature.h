@@ -1,12 +1,14 @@
 /* Public domain. */
 
-#ifndef _LINUXKPI_ASM_CPUFEATURE_H
-#define _LINUXKPI_ASM_CPUFEATURE_H
+#ifndef _LINUXKPI_ASM_CPUFEATURE_H_
+#define _LINUXKPI_ASM_CPUFEATURE_H_
 
 #if defined(__amd64__)
 
 #include <sys/types.h>
 #include <machine/md_var.h>
+#include <machine/cpufunc.h>
+#include <machine/specialreg.h>
 
 #define	X86_FEATURE_CLFLUSH	1
 #define	X86_FEATURE_XMM4_1	2
@@ -32,6 +34,20 @@ static_cpu_has(uint16_t f)
 
 #define	boot_cpu_has(x)	static_cpu_has(x)
 
+static inline unsigned long
+native_read_cr4(void)
+{
+	return ((unsigned long)rcr4());
+}
+
+#ifndef X86_CR4_LA57
+#ifdef CR4_LA57
+#define X86_CR4_LA57 CR4_LA57
+#else
+#define X86_CR4_LA57 (1UL << 12)
+#endif
 #endif
 
-#endif
+#endif /* __amd64__ */
+
+#endif /* _LINUXKPI_ASM_CPUFEATURE_H_ */
