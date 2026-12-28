@@ -174,6 +174,13 @@ linux_mutex_destroy(mutex_t *m)
 
 extern int linux_mutex_lock_interruptible(mutex_t *m);
 
+struct device;
+extern int lkpi_devm_mutex_init(struct device *dev, struct mutex *mutex,
+    const char *name, int flags);
+
+#define	devm_mutex_init(_dev, _mutex) \
+	lkpi_devm_mutex_init(_dev, _mutex, mutex_name(#_mutex), SX_NOWITNESS)
+
 DEFINE_GUARD(mutex, struct mutex *, mutex_lock(_T), mutex_unlock(_T))
 DEFINE_GUARD_COND(mutex, _intr, mutex_lock_interruptible(_T), _RET == 0)
 

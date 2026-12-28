@@ -326,3 +326,17 @@ lkpi_devm_add_action_or_reset(struct device *dev, void (*action)(void *), void *
 
 	return (rv);
 }
+
+static void
+lkpi_devm_mutex_destroy(void *r)
+{
+	linux_mutex_destroy(r);
+}
+
+int
+lkpi_devm_mutex_init(struct device *dev, struct mutex *mutex, const char *name,
+    int flags)
+{
+	linux_mutex_init(mutex, name, flags);
+	return (lkpi_devm_add_action_or_reset(dev, lkpi_devm_mutex_destroy, mutex));
+}
