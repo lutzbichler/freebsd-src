@@ -312,6 +312,48 @@ lkpi_i2c_transfer(device_t dev, struct iic_msg *msgs, uint32_t nmsgs)
 	return (0);
 }
 
+static void
+lkpi_i2c_lock_bus(struct i2c_adapter *adapter, unsigned int flags __unused)
+{
+	mutex_lock(&adapter->bus_lock);
+}
+
+static int
+lkpi_i2c_trylock_bus(struct i2c_adapter *adapter, unsigned int flags __unused)
+{
+	return (mutex_trylock(&adapter->bus_lock));
+}
+
+static void
+lkpi_i2c_unlock_bus(struct i2c_adapter *adapter, unsigned int flags __unused)
+{
+	mutex_unlock(&adapter->bus_lock);
+}
+
+static const struct i2c_lock_operations lkpi_i2c_adapter_lock_ops = {
+	.lock_bus = lkpi_i2c_lock_bus,
+	.trylock_bus = lkpi_i2c_trylock_bus,
+	.unlock_bus = lkpi_i2c_unlock_bus,
+};
+
+void
+lkpi_i2c_adapter_init_lock(struct i2c_adapter *adapter)
+{
+	if (adapter->lock_ops == NULL) {
+		mutex_init(&adapter->bus_lock);
+		adapter->lock_ops = &lkpi_i2c_adapter_lock_ops;
+	}
+}
+
+void
+lkpi_i2c_adapter_destroy_lock(struct i2c_adapter *adapter)
+{
+	if (adapter->lock_ops == &lkpi_i2c_adapter_lock_ops) {
+		mutex_destroy(&adapter->bus_lock);
+		adapter->lock_ops = NULL;
+	}
+}
+
 int
 lkpi_i2c_add_adapter(struct i2c_adapter *adapter)
 {
@@ -322,12 +364,14 @@ lkpi_i2c_add_adapter(struct i2c_adapter *adapter)
 	if (bootverbose)
 		device_printf(adapter->dev.parent->bsddev,
 		    "Adding i2c adapter %s\n", adapter->name);
+	lkpi_i2c_adapter_init_lock(adapter);
 	sx_xlock(&lkpi_sx_i2c);
 	lkpi_iic = device_add_child(adapter->dev.parent->bsddev, "lkpi_iic",
 	    DEVICE_UNIT_ANY);
 	if (lkpi_iic == NULL) {
 		device_printf(adapter->dev.parent->bsddev, "Couldn't add lkpi_iic\n");
 		sx_xunlock(&lkpi_sx_i2c);
+		lkpi_i2c_adapter_destroy_lock(adapter);
 		return (ENXIO);
 	}
 
@@ -379,6 +423,8 @@ lkpi_i2c_del_adapter(struct i2c_adapter *adapter)
 	}
 	bus_topo_unlock();
 	sx_xunlock(&lkpi_sx_i2c);
+	if (rv == 0)
+		lkpi_i2c_adapter_destroy_lock(adapter);
 	return (rv);
 }
 

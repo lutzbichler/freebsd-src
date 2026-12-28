@@ -57,12 +57,16 @@
 #define	I2C_CLASS_DDC	0x8
 #define	I2C_CLASS_SPD	0x80
 
+#define	I2C_LOCK_ROOT_ADAPTER	0x01
+#define	I2C_LOCK_SEGMENT	0x02
+
 struct i2c_adapter {
 	struct module *owner;
 	unsigned int class;
 
 	char name[I2C_MAX_ADAPTER_NAME_LENGTH];
 	struct device dev;
+	struct mutex bus_lock;
 
 	const struct i2c_lock_operations *lock_ops;
 	const struct i2c_algorithm *algo;
@@ -121,6 +125,9 @@ int lkpi_devm_i2c_add_adapter(struct device *dev, struct i2c_adapter *adapter);
 
 int lkpi_i2cbb_transfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int nmsgs);
 
+void lkpi_i2c_adapter_init_lock(struct i2c_adapter *adapter);
+void lkpi_i2c_adapter_destroy_lock(struct i2c_adapter *adapter);
+
 #define	i2c_add_adapter(adapter)	lkpi_i2c_add_adapter(adapter)
 #define	i2c_del_adapter(adapter)	lkpi_i2c_del_adapter(adapter)
 
@@ -147,6 +154,24 @@ do_i2c_transfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int nmsgs)
 	return (ret);
 }
 
+static inline void
+i2c_lock_bus(struct i2c_adapter *adapter, unsigned int flags)
+{
+	adapter->lock_ops->lock_bus(adapter, flags);
+}
+
+static inline int
+i2c_trylock_bus(struct i2c_adapter *adapter, unsigned int flags)
+{
+	return (adapter->lock_ops->trylock_bus(adapter, flags));
+}
+
+static inline void
+i2c_unlock_bus(struct i2c_adapter *adapter, unsigned int flags)
+{
+	adapter->lock_ops->unlock_bus(adapter, flags);
+}
+
 static inline int
 i2c_transfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int nmsgs)
 {
@@ -155,13 +180,11 @@ i2c_transfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int nmsgs)
 	if (adapter->algo == NULL && adapter->algo_data == NULL)
 		return (-EOPNOTSUPP);
 
-	if (adapter->lock_ops)
-		adapter->lock_ops->lock_bus(adapter, 0);
+	i2c_lock_bus(adapter, I2C_LOCK_SEGMENT);
 
 	ret = do_i2c_transfer(adapter, msgs, nmsgs);
 
-	if (adapter->lock_ops)
-		adapter->lock_ops->unlock_bus(adapter, 0);
+	i2c_unlock_bus(adapter, I2C_LOCK_SEGMENT);
 
 	return (ret);
 }

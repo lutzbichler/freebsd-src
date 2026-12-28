@@ -307,12 +307,14 @@ lkpi_i2c_bit_add_bus(struct i2c_adapter *adapter)
 	if (bootverbose)
 		device_printf(adapter->dev.parent->bsddev,
 		    "Adding i2c adapter %s\n", adapter->name);
+	lkpi_i2c_adapter_init_lock(adapter);
 	sx_xlock(&lkpi_sx_i2cbb);
 	lkpi_iicbb = device_add_child(adapter->dev.parent->bsddev, "lkpi_iicbb",
 	    DEVICE_UNIT_ANY);
 	if (lkpi_iicbb == NULL) {
 		device_printf(adapter->dev.parent->bsddev, "Couldn't add lkpi_iicbb\n");
 		sx_xunlock(&lkpi_sx_i2cbb);
+		lkpi_i2c_adapter_destroy_lock(adapter);
 		return (ENXIO);
 	}
 
