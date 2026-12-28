@@ -28,6 +28,7 @@ SRCS=	linux_compat.c \
 	linux_pci.c \
 	linuxkpi_percpu.c \
 	linux_radix.c \
+	linuxkpi_rbtree.c \
 	linux_rcu.c \
 	linux_schedule.c \
 	linux_seq_buf.c \
