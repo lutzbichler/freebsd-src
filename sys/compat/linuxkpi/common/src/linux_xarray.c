@@ -446,33 +446,44 @@ xa_next(struct xarray *xa, unsigned long *pindex, bool not_first)
 }
 
 void *
-xa_find(struct xarray *xa, unsigned long *pindex, unsigned long max, xa_mark_t filter)
+__xa_find(struct xarray *xa, unsigned long *pindex, unsigned long max,
+	  xa_mark_t filter)
 {
-	struct radix_tree_iter iter;
-	void **slot;
-	void *temp;
+	struct radix_tree_iter iter = { .index = *pindex };
+	void **ppslot;
+	void *retval;
+	int flags;
+	bool found;
 
 	XA_ASSERT_LOCKED(xa);
 
 	if (*pindex > max)
 		return (NULL);
 
-	iter.index = *pindex;
+	flags = (filter == XA_PRESENT) ? 0 : (RADIX_TREE_ITER_TAGGED | filter);
 
-	while (radix_tree_iter_find(&xa->xa_head, &iter, &slot, filter)) {
-		if (iter.index > max)
-			break;
-
-		temp = *slot;
-
-		if (temp == NULL || temp == (void *)-1) {
-			iter.index++;
-			continue;
-		}
-
+	found = radix_tree_iter_find(&xa->xa_head, &iter, &ppslot, flags);
+	if (likely(found) && iter.index <= max) {
+		retval = *ppslot;
+		if (retval == NULL_VALUE)
+			retval = NULL;
 		*pindex = iter.index;
-		return (temp);
+	} else {
+		retval = NULL;
 	}
 
-	return (NULL);
+	return (retval);
+}
+
+void *
+xa_find(struct xarray *xa, unsigned long *pindex, unsigned long max,
+	xa_mark_t filter)
+{
+	void *retval;
+
+	xa_lock(xa);
+	retval = __xa_find(xa, pindex, max, filter);
+	xa_unlock(xa);
+
+	return (retval);
 }
