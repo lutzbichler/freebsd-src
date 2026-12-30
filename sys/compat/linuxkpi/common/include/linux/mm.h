@@ -472,6 +472,12 @@ void lkpi_unmap_mapping_range(void *obj, loff_t const holebegin __unused,
 
 void vma_set_file(struct vm_area_struct *vma, struct linux_file *file);
 
+static inline pgprot_t
+vma_get_page_prot(const struct vm_area_struct *vma)
+{
+	return (vm_get_page_prot(vma->vm_flags));
+}
+
 static inline void
 might_alloc(gfp_t gfp_mask __unused)
 {
