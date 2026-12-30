@@ -75,17 +75,26 @@ xa_erase(struct xarray *xa, uint32_t index)
  * This function returns the element pointer at the given index. A
  * value of NULL is returned if the element does not exist.
  */
+static inline void *
+__xa_load(struct xarray *xa, uint32_t index)
+{
+	void *retval;
+
+	retval = radix_tree_lookup(&xa->xa_head, index);
+	if (retval == NULL_VALUE)
+		retval = NULL;
+
+	return (retval);
+}
+
 void *
 xa_load(struct xarray *xa, uint32_t index)
 {
 	void *retval;
 
 	xa_lock(xa);
-	retval = radix_tree_lookup(&xa->xa_head, index);
+	retval = __xa_load(xa, index);
 	xa_unlock(xa);
-
-	if (retval == NULL_VALUE)
-		retval = NULL;
 
 	return (retval);
 }
@@ -490,7 +499,7 @@ xa_find(struct xarray *xa, unsigned long *pindex, unsigned long max,
 
 unsigned int
 xa_extract(struct xarray *xa, void **dst, unsigned long start,
-	   unsigned long end, unsigned int n, xa_mark_t mark)
+    unsigned long end, unsigned int n, xa_mark_t mark)
 {
 	unsigned long index;
 	void *entry;
@@ -510,4 +519,26 @@ xa_extract(struct xarray *xa, void **dst, unsigned long start,
 	}
 
 	return (copied);
+}
+
+void *
+xa_cmpxchg(struct xarray *xa, unsigned long index, void *old, void *new,
+    gfp_t gfp_mask)
+{
+    void *cur;
+
+	if (index > UINT32_MAX)
+		return (XA_ERROR(-EINVAL));
+
+	xa_lock(xa);
+	cur = __xa_load(xa, index);
+	if (cur == old) {
+		if (new == NULL)
+			cur = __xa_erase(xa, index);
+		else
+			cur = __xa_store(xa, index, new, gfp_mask);
+	}
+	xa_unlock(xa);
+
+	return (cur);
 }
