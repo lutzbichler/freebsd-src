@@ -197,7 +197,9 @@ show_class_attr_string(struct class *class,
 		_CLASS_ATTR_STRING(_name, _mode, _str)
 
 #define	dev_printk(lvl, dev, fmt, ...)					\
-    device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
+	device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
+#define	dev_printk_index_emit(lvl, fmt, ...) \
+	({ do { }  while (0); })	
 
 #define	dev_emerg(dev, fmt, ...)	device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
 #define	dev_alert(dev, fmt, ...)	device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
