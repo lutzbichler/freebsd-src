@@ -364,6 +364,17 @@ bitmap_from_arr32(unsigned long *dst, const uint32_t *src,
 }
 
 static inline void
+bitmap_from_u64(unsigned long *dst, uint64_t src)
+{
+#ifdef __LP64__
+	dst[0] = (unsigned long)src;
+#else
+	dst[0] = (unsigned long)(uint32_t)src;
+	dst[1] = (unsigned long)(uint32_t)(src >> 32);
+#endif
+}
+
+static inline void
 bitmap_or(unsigned long *dst, const unsigned long *src1,
     const unsigned long *src2, const unsigned int size)
 {
